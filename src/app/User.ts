@@ -34,7 +34,7 @@ import Transport from './Transport';
 
 
 import {encode, decode} from '../utils/Codec';
-
+import { AsciiUI } from '../utils/AsciiUI';
 
 import { performance } from 'perf_hooks';
 
@@ -42,14 +42,7 @@ import { performance } from 'perf_hooks';
 type Job<T> = () => Promise<T>;
 type QueueItem<T> = [Job<T>, (value: T | PromiseLike<T>) => void];
 
-const TEMP_ENV = {
-  hubAddress: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266',
-  firstUserAddress: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
-  secondUserAddress: '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC',
-  depositoryContractAddress: '0x5FbDB2315678afecb367f032d93F642f64180aa3',
-  erc20Address: '0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0',
-  rpcNodeUrl: 'http://127.0.0.1:8545',
-};
+import ENV from '../../test/env';
 
 export default class User implements ITransportListener  {
   // Hub-specific properties
@@ -57,7 +50,7 @@ export default class User implements ITransportListener  {
   public _channels: Map<string, Channel> = new Map();
   private readonly _transports: Map<string, ITransport> = new Map();
   private readonly _channelRecipientMapping: Map<ITransport, Map<string, Channel>> = new Map();
-  private readonly _hubInfoMap: Map<string, IHubConnectionData> = new Map();
+
   private readonly sectionQueue: Record<string, QueueItem<any>[]> = {};
 
   public readonly thisUserAddress: string;
@@ -105,16 +98,16 @@ export default class User implements ITransportListener  {
 
 
   get isHub(): boolean {
-    return this.thisUserAddress === this.opt.hubConnectionDataList[0].address;
+    return this.opt.hub !== undefined;
   }
 
   async onReceive(transport: ITransport, message: IMessage): Promise<void> {
     this.logger.log(`Received message from ${message.header.from} to ${message.header.to}`, message.body);
     //try {
-      if (message.body.type === BodyTypes.kFlushMessage) {
-        await this.handleFlushMessage(transport, message as IMessage & { body: FlushMessage });
-      } else if (message.header.to !== this.opt.hub?.address) {
+      if (this.isHub && message.header.to !== this.thisUserAddress) {
         await this.handleProxyMessage(message);
+      } else if (message.body.type === BodyTypes.kFlushMessage) {
+        await this.handleFlushMessage(transport, message as IMessage & { body: FlushMessage });
       } else {
         throw new Error('Unhandled message type');
       }
@@ -151,7 +144,7 @@ export default class User implements ITransportListener  {
     if (recipientTransport) {
       await recipientTransport.send(message);
     } else {
-      this.logger.warn(`No transport found for recipient: ${message.header.to}`);
+      throw new Error(`No transport found for recipient: ${message.header.to}`);
     }
   }
 
@@ -168,17 +161,15 @@ export default class User implements ITransportListener  {
 
   async addHub(data: IHubConnectionData) {
     if (this._transports.has(data.address)) {
-      return;
+      return this._transports.get(data.address);
     }
 
-    this._hubInfoMap.set(data.address, data);
     const transport = new Transport({
         id: data.address,
         receiver: this,
         connectionData: data,
         userId: this.thisUserAddress
     });
-      
 
     this._transports.set(data.address, transport);
     this.logger.log("Adding hub", data)
@@ -188,9 +179,9 @@ export default class User implements ITransportListener  {
   }
 
   public async send(addr: string, message: IMessage): Promise<void> {
-    const transport = this._transports.get(addr);
+    let transport = this._transports.get(this._transports.has(addr) ? addr : ENV.hubAddress);
     if (!transport) {
-      throw new Error('Transport not found');
+      this.logger.error(`Transport not found for ${addr}`);
       return;
     }
 
@@ -211,9 +202,14 @@ export default class User implements ITransportListener  {
     if (this.isHub) {
       await this.startHub();
     } else {
-      await Promise.all(this.opt.hubConnectionDataList.map(opt => this.addHub(opt)));
+      if (this.opt.hubConnectionDataList && this.opt.hubConnectionDataList.length > 0) {
+        await Promise.all(this.opt.hubConnectionDataList.map(opt => this.addHub(opt)));
+      }    
     }
+  }
 
+  async connectTo(address: string): Promise<void> {
+    await this.addHub({ host: '127.0.0.1', port: 10000, address: address });
   }
 
   // Hub-specific startHub method
@@ -248,7 +244,9 @@ export default class User implements ITransportListener  {
 
   }
 
-
+  async renderAsciiUI(): Promise<string> {
+    return AsciiUI.renderUser(this);
+  }
   
   /*
 
@@ -356,7 +354,7 @@ export default class User implements ITransportListener  {
         this.provider = new JsonRpcProvider(this.opt.jsonRPCUrl);
         this.signer = await this.provider.getSigner(this.thisUserAddress);
 
-        this.depository = Depository__factory.connect(TEMP_ENV.depositoryContractAddress, this.signer);
+        this.depository = Depository__factory.connect(ENV.depositoryContractAddress, this.signer);
 
         //this.depository.queryFilter(TransferReserveToCollateralEvent, 1, 5);
         //const eventsFilter = this.depository.filters.TransferReserveToCollateral();
