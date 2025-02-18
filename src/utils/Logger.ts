@@ -141,8 +141,8 @@ class Logger {
   //}
 
   debug(...args: any[]): void {
-    const message = this.formatMessage('DEBUG', ...args);
-    //console.debug(this.color(message));
+    const message = args.join(' ');
+    console.debug(this.color(message));
   }
 
   logState(addr: string, state: any): void {

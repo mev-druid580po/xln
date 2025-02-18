@@ -1,28 +1,39 @@
 import { BigNumberish } from "ethers";
-import Transition from '../app/Transition';
-
+import * as Transition from '../app/Transition';
 
 export interface Delta {
   tokenId: number;
   collateral: bigint;
   ondelta: bigint
-  offdelta:bigint;
-  leftCreditLimit:bigint;
-  rightCreditLimit:bigint;
-  leftAllowence:bigint;
-  rightAllowence:bigint;
+  offdelta: bigint;
+  leftCreditLimit: bigint;
+  rightCreditLimit: bigint;
+  leftAllowence: bigint;
+  rightAllowence: bigint;
 }
 
-
-
+export interface ProposedEventData {
+  type: string;
+  chainId: number;
+  tokenId: number;
+  collateral: bigint;
+  ondelta: bigint;
+}
 
 export interface Subchannel {
   chainId: number;
+  tokenId: number;
+  leftCreditLimit: bigint;
+  rightCreditLimit: bigint;
+  leftAllowence: bigint;
+  rightAllowence: bigint;
+  collateral: bigint;
+  ondelta: bigint;
+  offdelta: bigint;
   deltas: Delta[];
   cooperativeNonce: number;
   disputeNonce: number;
-
-  proposedEvents: Transition.ProposedEvent[];
+  proposedEvents: ProposedEventData[];
   proposedEventsByLeft: boolean;
 }
 
@@ -40,7 +51,15 @@ export function createSubchannelData(chainId: number, tokenId: number): Subchann
 
   const subchannel: Subchannel = {
     chainId: chainId,
-    deltas: [],
+    tokenId: tokenId,
+    leftCreditLimit: 0n,
+    rightCreditLimit: 0n,
+    leftAllowence: 0n,
+    rightAllowence: 0n,
+    collateral: 0n,
+    ondelta: 0n,
+    offdelta: 0n,
+    deltas: [delta],
     cooperativeNonce: 0,
     disputeNonce: 0,
     proposedEvents: [],

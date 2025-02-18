@@ -24,6 +24,14 @@ describe('Transition Unit Tests', function() {
       subchannels: [
         {
           chainId: 1,
+          tokenId: 1,
+          leftCreditLimit: 100n,
+          rightCreditLimit: 100n,
+          leftAllowence: 0n,
+          rightAllowence: 0n,
+          collateral: 0n,
+          ondelta: 0n,
+          offdelta: 0n,
           deltas: [
             {
               tokenId: 1,

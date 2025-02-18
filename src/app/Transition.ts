@@ -261,13 +261,20 @@ export namespace Transition {
       
       subchannel = {
         chainId: chainId,
+        tokenId: 0,
+        leftCreditLimit: 0n,
+        rightCreditLimit: 0n,
+        leftAllowence: 0n,
+        rightAllowence: 0n,
+        collateral: 0n,
+        ondelta: 0n,
+        offdelta: 0n,
         deltas: [],
         cooperativeNonce: 0,
         disputeNonce: 0,
-    
         proposedEvents: [],
         proposedEventsByLeft: false
-      } as Subchannel;
+      };
       state.subchannels.push(subchannel);
       channel.logger.log(`Added new subchannel ${chainId}:`, subchannel);
       channel.logger.log('Current subchannels after adding: '+dryRun, state.subchannels);

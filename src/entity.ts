@@ -59,7 +59,7 @@ export function executeEntityTx(storage: EntityStorage, cmd: string, args: (stri
 
 // Encoders
 export function encodeEntityBlock(block: EntityBlock): Buffer {
-  return encode([
+  const encoded = encode([
     block.blockNumber,
     Object.entries(block.storage),
     block.channelRoot,
@@ -67,6 +67,7 @@ export function encodeEntityBlock(block: EntityBlock): Buffer {
     block.inbox,
     block.validatorSet || []  // Provide empty array as default
   ]);
+  return Buffer.from(encoded);
 }
 
 export function decodeEntityBlock(data: Buffer): EntityBlock {
@@ -84,12 +85,13 @@ export function decodeEntityBlock(data: Buffer): EntityBlock {
 }
 
 export function encodeEntityRoot(root: EntityRoot): Buffer {
-  return encode([
+  const encoded = encode([
     root.status,
     root.finalBlock ? encodeEntityBlock(root.finalBlock) : Buffer.from([]),
     root.consensusBlock ? encodeEntityBlock(root.consensusBlock) : Buffer.from([]),
     Array.from(root.entityPool.entries())
   ]);
+  return Buffer.from(encoded);
 }
 
 export function decodeEntityRoot(data: Buffer): EntityRoot {
@@ -145,7 +147,7 @@ export function flushEntity(state: EntityRoot, inputs: EntityInput[]): EntityRoo
     ...state,
     entityPool: new Map(inputs.map((input, i) => [
       `tx${i}`, 
-      input.type === 'AddEntityTx' ? input.tx : encode(Object.values(input))
+      input.type === 'AddEntityTx' ? input.tx : Buffer.from(encode(Object.values(input)))
     ]))
   };
   
