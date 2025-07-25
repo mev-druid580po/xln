@@ -1,4 +1,4 @@
-import { buildModule } from "@nomicfoundation/hardhat-ignition/modules";
+const { buildModule } = require("@nomicfoundation/hardhat-ignition/modules");
 
 const DepositoryModule = buildModule("DepositoryModule", (m) => {
 
@@ -11,7 +11,10 @@ const DepositoryModule = buildModule("DepositoryModule", (m) => {
   const erc721Mock = m.contract('ERC721Mock', ["ERC721Mock", "ERC721"])
   const erc1155Mock = m.contract('ERC1155Mock')
 
+  // Approve EntityProvider in Depository
+  m.call(depository, "addEntityProvider", [entityProvider]);
+
   return { depository, subcontractProvider, entityProvider, erc20Mock, erc721Mock, erc1155Mock  };
 });
 
-export default DepositoryModule;
+module.exports = DepositoryModule;
