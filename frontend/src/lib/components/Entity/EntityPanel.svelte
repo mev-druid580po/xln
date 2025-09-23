@@ -16,21 +16,25 @@
       .replace(/'/g, "&#039;");
   }
   import EntityDropdown from './EntityDropdown.svelte';
-  import AccountInspectorDropdown from './AccountInspectorDropdown.svelte';
+  // Removed AccountInspectorDropdown - consolidated into AccountPreview + AccountPanel
   import EntityProfile from './EntityProfile.svelte';
   import ConsensusState from './ConsensusState.svelte';
   import ChatMessages from './ChatMessages.svelte';
   import ProposalsList from './ProposalsList.svelte';
   import TransactionHistory from './TransactionHistory/index.svelte';
   import ControlsPanel from './ControlsPanel.svelte';
-  import AccountChannels from './AccountChannels.svelte';
+  import AccountList from './AccountList.svelte';
+  import AccountPanel from './AccountPanel.svelte';
+  import AccountDropdown from './AccountDropdown.svelte';
+  import PaymentPanel from './PaymentPanel.svelte';
+  import { xlnFunctions } from '../../stores/xlnStore';
 
   export let tab: Tab;
   export let isLast: boolean = false;
 
   let replica: EntityReplica | null = null;
   let showCloseButton = true;
-  let selectedAccount: { entityId: string; account: any } | null = null;
+  let selectedAccountId: string | null = null;
 
   // Reactive statement to get replica data
   $: {
@@ -105,22 +109,44 @@
     const { jurisdiction, signer, entityId } = event.detail;
 
     // Clear selected account when changing entities
-    selectedAccount = null;
+    selectedAccountId = null;
 
     tabOperations.updateTab(tab.id, {
       jurisdiction,
       signer,
       entityId,
-      title: `Entity ${entityId.slice(-4)}`
+      title: `Entity #${$xlnFunctions?.getEntityNumber(entityId) || '?'}`
     });
   }
 
-  // Handle account selection from AccountInspectorDropdown
+  // Handle account selection from dropdown OR account preview click
   function handleAccountSelect(event: CustomEvent) {
-    const { entityId, account } = event.detail;
-    selectedAccount = { entityId, account };
-    console.log('📋 Account selected:', entityId.slice(-4), account);
+    const accountId = event.detail.accountId;
+    selectedAccountId = accountId;
+    if (accountId) {
+      console.log('📋 Account selected: Entity #', $xlnFunctions?.getEntityNumber(accountId) || '?');
+    } else {
+      console.log('📋 Account selection cleared - back to entity view');
+    }
   }
+
+  // Handle account selection from preview click (simplified)
+  function handleAccountPreviewSelect(event: CustomEvent) {
+    const accountId = event.detail.accountId;
+    selectedAccountId = accountId;
+    console.log('📋 Account selected via preview: Entity #', $xlnFunctions?.getEntityNumber(accountId) || '?');
+  }
+
+  // Handle back to entity - clear account selection
+  function handleBackToEntity() {
+    selectedAccountId = null;
+    console.log('↩️ Back to entity view');
+  }
+
+  // Get selected account from state
+  $: selectedAccount = selectedAccountId && replica?.state?.accounts
+    ? replica.state.accounts.get(selectedAccountId)
+    : null;
 
   // Handle tab close
   function handleCloseTab() {
@@ -160,11 +186,17 @@
 <div class="entity-panel" data-panel-id={tab.id}>
   <div class="panel-header">
     <div class="panel-header-dropdowns">
-      <EntityDropdown
-        {tab}
-        on:entitySelect={handleEntitySelect}
-      />
-      <AccountInspectorDropdown {replica} on:accountSelect={handleAccountSelect} />
+      <div class="dropdown-group">
+        <label class="dropdown-label">Entity:</label>
+        <EntityDropdown
+          {tab}
+          on:entitySelect={handleEntitySelect}
+        />
+      </div>
+      <div class="dropdown-group">
+        <label class="dropdown-label">Account:</label>
+        <AccountDropdown {replica} {selectedAccountId} on:accountSelect={handleAccountSelect} />
+      </div>
     </div>
     <div class="panel-header-controls">
       {#if isLast}
@@ -184,108 +216,25 @@
     <!-- Empty State: No Entity Selected -->
     <div class="empty-panel-state">
       <div class="empty-panel-message">
-        <div class="empty-icon">🏢</div>
         <h3>Select Entity to View Profile</h3>
         <p>Use the dropdown above to select:</p>
         <div class="selection-steps">
-          <div class="step">📍 <strong>Jurisdiction</strong> → Network/Port</div>
-          <div class="step">👤 <strong>Signer</strong> → Your Identity</div>
-          <div class="step">🏢 <strong>Entity</strong> → Which Entity</div>
+          <div class="step"><strong>Jurisdiction</strong> - Network/Port</div>
+          <div class="step"><strong>Signer</strong> - Your Identity</div>
+          <div class="step"><strong>Entity</strong> - Which Entity</div>
         </div>
         <small>Once selected, you'll see consensus, chat, proposals, and controls.</small>
       </div>
     </div>
   {:else}
-    {#if selectedAccount}
-      <!-- Account-specific view -->
-      <div class="account-view-header">
-        <div class="account-title">
-          <h3>🏢 Entity {selectedAccount.entityId.slice(-4)} Account Details</h3>
-          <button class="back-to-entity-btn" on:click={() => selectedAccount = null}>
-            ← Back to Entity Overview
-          </button>
-        </div>
-      </div>
-      
-      <!-- Dedicated Account Information Panel -->
-      <div class="panel-component account-details-panel">
-        <div class="component-header">
-          <div class="component-title">
-            <span>💳</span>
-            <span>Account with Entity {selectedAccount.entityId.slice(-4)}</span>
-          </div>
-        </div>
-        <div class="component-content" style="max-height: none; padding: 20px;">
-          <div class="account-full-details">
-            <!-- Account status -->
-            <div class="account-status-section">
-              <h4>Account Status</h4>
-              <div class="status-row">
-                <span class="label">Status:</span>
-                <span class="value {selectedAccount.account.mempool?.length > 0 ? 'pending' : 'synced'}">
-                  {selectedAccount.account.mempool?.length > 0 ? '🟡 Pending' : '✅ Synced'}
-                </span>
-              </div>
-              <div class="status-row">
-                <span class="label">Frame:</span>
-                <span class="value">#{selectedAccount.account.currentFrame?.frameId || 0}</span>
-              </div>
-              <div class="status-row">
-                <span class="label">Mempool:</span>
-                <span class="value">{selectedAccount.account.mempool?.length || 0} transactions</span>
-              </div>
-            </div>
-
-            <!-- Token balances -->
-            {#if selectedAccount.account.deltas && selectedAccount.account.deltas.size > 0}
-              <div class="token-balances-section">
-                <h4>Token Balances</h4>
-                {#each Array.from(selectedAccount.account.deltas.entries()) as [tokenId, delta]}
-                  {@const tokenInfo = getTokenInfo(tokenId)}
-                  <div class="token-detail-card">
-                    <div class="token-header">
-                      <span class="token-symbol" style="color: {tokenInfo.symbol === 'ETH' ? '#627eea' : tokenInfo.symbol === 'USDT' ? '#26a17b' : '#007acc'}">{tokenInfo.symbol}</span>
-                      <span class="token-name">{tokenInfo.name}</span>
-                    </div>
-                    <div class="balance-details">
-                      <div class="balance-item">
-                        <span class="balance-label">Collateral:</span>
-                        <span class="balance-value">{delta.collateral?.toString() || '0'}</span>
-                      </div>
-                      <div class="balance-item">
-                        <span class="balance-label">Off-chain Delta:</span>
-                        <span class="balance-value">{delta.offdelta?.toString() || '0'}</span>
-                      </div>
-                      <div class="balance-item">
-                        <span class="balance-label">On-chain Delta:</span>
-                        <span class="balance-value">{delta.ondelta?.toString() || '0'}</span>
-                      </div>
-                    </div>
-                  </div>
-                {/each}
-              </div>
-            {:else}
-              <div class="no-tokens">
-                <p>No token balances yet</p>
-              </div>
-            {/if}
-
-            <!-- Mempool transactions -->
-            {#if selectedAccount.account.mempool && selectedAccount.account.mempool.length > 0}
-              <div class="mempool-section">
-                <h4>Pending Transactions</h4>
-                {#each selectedAccount.account.mempool as tx, i}
-                  <div class="mempool-tx">
-                    <span class="tx-index">#{i}</span>
-                    <span class="tx-type">{tx.type || 'Unknown'}</span>
-                    <span class="tx-data">{JSON.stringify(tx.data).slice(0, 50)}...</span>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          </div>
-        </div>
-      </div>
+    {#if selectedAccount && selectedAccountId}
+      <!-- Account Panel View -->
+      <AccountPanel
+        account={selectedAccount}
+        counterpartyId={selectedAccountId}
+        entityId={tab.entityId}
+        on:back={handleBackToEntity}
+      />
     {:else}
       <!-- Normal entity view -->
       <!-- Entity Profile Section -->
@@ -295,7 +244,7 @@
       {#if replica?.state?.reserves && replica.state.reserves.size > 0}
         <div class="entity-reserves-section">
           <div class="reserves-header">
-            <h3>💰 Reserves</h3>
+            <h3>Reserves</h3>
             <div class="portfolio-summary">
               <strong>Portfolio Value: ${calculateTotalNetworth(replica.state.reserves).toFixed(2)}</strong>
             </div>
@@ -324,7 +273,7 @@
       {:else}
         <div class="entity-reserves-section">
           <div class="reserves-header">
-            <h3>💰 Reserves</h3>
+            <h3>Reserves</h3>
           </div>
           <p class="empty-reserves">No reserves yet - deposit assets via Depository.sol</p>
         </div>
@@ -333,10 +282,10 @@
       <!-- Accounts - Always Visible -->
       <div class="entity-accounts-section">
         <div class="accounts-header">
-          <h3>💳 Accounts</h3>
+          <h3>Accounts</h3>
         </div>
         <div class="accounts-content">
-          <AccountChannels {replica} />
+          <AccountList {replica} entityId={tab.entityId} on:select={handleAccountPreviewSelect} />
         </div>
       </div>
 
@@ -466,6 +415,29 @@
       <ControlsPanel {replica} {tab} />
     </div>
   </div>
+
+  <!-- Payment Component -->
+  <div class="panel-component" id="payment-{tab.id}">
+    <div
+      class="component-header"
+      on:click={() => toggleComponent(`payment-${tab.id}`)}
+      role="button"
+      tabindex="0"
+      on:keydown={(e) => e.key === 'Enter' && toggleComponent(`payment-${tab.id}`)}
+    >
+      <div class="component-title">
+        <span>💸</span>
+        <span>Payments</span>
+      </div>
+      <div class="component-toggle">▼</div>
+    </div>
+    <div
+      class="component-content"
+      style="max-height: 600px;"
+    >
+      <PaymentPanel entityId={replica?.entityId || tab.entityId} />
+    </div>
+  </div>
     {/if}
   {/if}
 </div>
@@ -492,11 +464,25 @@
   .panel-header-dropdowns {
     display: flex;
     align-items: center;
+    gap: 16px;
+    flex: 1;
+  }
+
+  .dropdown-group {
+    display: flex;
+    align-items: center;
     gap: 8px;
     flex: 1;
   }
 
-  .panel-header-dropdowns > :global(*) {
+  .dropdown-label {
+    font-size: 0.85em;
+    color: #9d9d9d;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .dropdown-group > :global(*:not(label)) {
     flex: 1;
     min-width: 0;
   }

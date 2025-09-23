@@ -1,6 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
-  import { replicas } from '../../stores/xlnStore';
+  import { replicas, xlnFunctions } from '../../stores/xlnStore';
   import { visibleReplicas } from '../../stores/timeStore';
   import { settings } from '../../stores/settingsStore';
   import { getXLN } from '../../stores/xlnStore';
@@ -19,7 +19,8 @@
 
   function getDropdownText(tab: Tab): string {
     if (tab.entityId && tab.signer && tab.jurisdiction) {
-      return `${tab.jurisdiction} → ${tab.signer} → ${tab.entityId.slice(-4)}`;
+      const entityNum = $xlnFunctions?.getEntityNumber(tab.entityId) || '?';
+      return `${tab.jurisdiction} → ${tab.signer} → Entity #${entityNum}`;
     } else if (tab.signer && tab.jurisdiction) {
       return `${tab.jurisdiction} → ${tab.signer} → Select Entity`;
     } else if (tab.jurisdiction) {
@@ -73,9 +74,10 @@
     console.log(`🔍 EntityDropdown: Total replicas available: ${$replicas.size}`);
     console.log(`🔍 EntityDropdown: Replica keys:`, Array.from($replicas.keys()));
 
-    // Hardcode to Ethereum (8545) only for now
+    // For now, show all entities regardless of jurisdiction
+    // TODO: Later we can filter by jurisdiction ID when we have multiple networks
     const jurisdictions = [
-      { name: 'Ethereum', id: 'ethereum' }
+      { name: 'All Entities', id: 'all' }
     ];
 
     const dropdownMode = $settings.dropdownMode;
@@ -89,10 +91,8 @@
 
   function renderSignerFirstDropdown(jurisdictions: any[], resultsContainer: HTMLDivElement, searchTerm: string) {
     jurisdictions.forEach((jurisdiction, jIndex) => {
-      // Get replicas for this jurisdiction
-      const replicasArray = Array.from($replicas.values()).filter(replica =>
-        replica.state?.config?.jurisdiction?.name === jurisdiction.name
-      );
+      // Get all replicas (no jurisdiction filtering for now)
+      const replicasArray = Array.from($replicas.values());
 
       if (replicasArray.length === 0) return;
 
@@ -106,9 +106,9 @@
         signerGroups[signerId].push(replica);
       });
 
-      // Add jurisdiction header
+      // Add header
       const jurisdictionItem = createDropdownTreeItem(
-        `🏛️ ${jurisdiction.name}`,
+        `📊 ${jurisdiction.name}`,
         '',
         0,
         false,
@@ -137,7 +137,8 @@
         // Add entities for this signer
         signerEntities.forEach((replica, eIndex) => {
           const isLastEntity = eIndex === signerEntities.length - 1;
-          const entityDisplay = replica.entityId.slice(-4);
+          const entityNum = $xlnFunctions?.getEntityNumber(replica.entityId) || '?';
+          const entityDisplay = `Entity #${entityNum}`;
 
           const entityItem = createDropdownTreeItem(
             `🏢 ${entityDisplay}`,
@@ -157,15 +158,13 @@
 
   function renderEntityFirstDropdown(jurisdictions: any[], resultsContainer: HTMLDivElement, searchTerm: string) {
     jurisdictions.forEach((jurisdiction, jIndex) => {
-      // Get replicas for this jurisdiction (use time-aware replicas)
+      // Get all replicas (use time-aware replicas, no jurisdiction filtering)
       const currentReplicas = $visibleReplicas || $replicas;
-      const replicasArray = Array.from(currentReplicas.values()).filter(replica =>
-        replica.state?.config?.jurisdiction?.name === jurisdiction.name
-      );
+      const replicasArray = Array.from(currentReplicas.values());
 
       console.log(`🔍 EntityDropdown: ${jurisdiction.name} has ${replicasArray.length} replicas`);
       replicasArray.forEach(replica => {
-        console.log(`  📋 Entity: ${replica.entityId.slice(-4)} (${replica.signerId})`);
+        console.log(`  📋 Entity: #${$xlnFunctions?.getEntityNumber(replica.entityId) || '?'} (${replica.signerId})`);
       });
 
       if (replicasArray.length === 0) return;
@@ -180,9 +179,9 @@
         entityGroups[entityId].push(replica);
       });
 
-      // Add jurisdiction header
+      // Add header
       const jurisdictionItem = createDropdownTreeItem(
-        `🏛️ ${jurisdiction.name}`,
+        `📊 ${jurisdiction.name}`,
         '',
         0,
         false,
@@ -196,11 +195,12 @@
       entityKeys.forEach((entityId, eIndex) => {
         const entitySigners = entityGroups[entityId];
         const isLastEntity = eIndex === entityKeys.length - 1;
-        const entityDisplay = entityId.slice(-4);
+        const entityNum = $xlnFunctions?.getEntityNumber(entityId) || '?';
+        const entityDisplay = `Entity #${entityNum}`;
 
         // Add entity
         const entityItem = createDropdownTreeItem(
-          `🏢 ${entityDisplay} (${entitySigners.length} signers)`,
+          `🏢 ${entityDisplay}`,
           '',
           1,
           false,
