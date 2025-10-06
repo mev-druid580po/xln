@@ -12,11 +12,11 @@
  * - Event Bubbling: Account events bubble up to E-Machine for entity messages
  */
 
-import { AccountMachine, AccountFrame, AccountTx, AccountInput } from './types';
+import { AccountMachine, AccountFrame, AccountTx, AccountInput, Env } from './types';
 import { cloneAccountMachine } from './state-helpers';
 import { isLeft } from './account-utils';
 import { signAccountFrame, verifyAccountSignature } from './account-crypto';
-import { cryptoHash as hash, hash20 } from './utils';
+import { cryptoHash as hash } from './utils';
 import { safeStringify } from './serialization-utils';
 import { validateAccountFrame as validateAccountFrameStrict } from './validation-utils';
 import { processAccountTx } from './account-tx/apply';
@@ -26,6 +26,7 @@ import { processAccountTx } from './account-tx/apply';
 // === CONSTANTS ===
 const MEMPOOL_LIMIT = 1000;
 const MAX_MESSAGE_COUNTER = 1000000;
+const MAX_FRAME_TIMESTAMP_DRIFT_MS = 300000; // 5 minutes
 const MAX_FRAME_SIZE_BYTES = 1048576; // 1MB frame size limit (Bitcoin block size standard)
 
 // === VALIDATION ===
@@ -33,33 +34,33 @@ const MAX_FRAME_SIZE_BYTES = 1048576; // 1MB frame size limit (Bitcoin block siz
 /**
  * Validate account frame (frame-level validation)
  */
-export function validateAccountFrame(frame: AccountFrame): boolean {
-  if (frame.frameId < 0) return false;
+export function validateAccountFrame(frame: AccountFrame, currentTimestamp?: number): boolean {
+  if (frame.height < 0) return false;
   if (frame.accountTxs.length > 100) return false;
   if (frame.tokenIds.length !== frame.deltas.length) return false;
 
-  const now = Date.now();
-  if (Math.abs(frame.timestamp - now) > 300000) return false; // 5 min drift
+  // Optional timestamp drift check (only if currentTimestamp provided)
+  if (currentTimestamp !== undefined) {
+    if (Math.abs(frame.timestamp - currentTimestamp) > MAX_FRAME_TIMESTAMP_DRIFT_MS) return false;
+  }
 
   return true;
 }
 
 /**
  * Validate message counter (strict replay protection)
+ * Counter must be EXACTLY ackedTransitions + 1 (sequential, no gaps allowed)
  */
 export function validateMessageCounter(accountMachine: AccountMachine, counter: number): boolean {
-  if (counter <= 0 || counter > MAX_MESSAGE_COUNTER) return false;
-
-  // Strict counter validation: must be greater than last acked
-  if (counter <= accountMachine.ackedTransitions) {
-    console.log(`❌ Counter replay: ${counter} <= ${accountMachine.ackedTransitions}`);
+  if (counter <= 0 || counter > MAX_MESSAGE_COUNTER) {
+    console.log(`❌ Counter out of range: ${counter} (must be 1-${MAX_MESSAGE_COUNTER})`);
     return false;
   }
 
-  // Counter must be reasonable (not too far in future)
-  const now = Date.now();
-  if (counter > now + 60000) { // Max 1 minute in future
-    console.log(`❌ Counter too far in future: ${counter} vs ${now}`);
+  // CRITICAL: Enforce STRICT sequential increment (no gaps, no replays, no skips)
+  const expectedCounter = accountMachine.ackedTransitions + 1;
+  if (counter !== expectedCounter) {
+    console.log(`❌ Counter violation: got ${counter}, expected ${expectedCounter} (ackedTransitions=${accountMachine.ackedTransitions})`);
     return false;
   }
 
@@ -69,15 +70,37 @@ export function validateMessageCounter(accountMachine: AccountMachine, counter: 
 // === FRAME HASH COMPUTATION ===
 
 async function createFrameHash(frame: AccountFrame): Promise<string> {
-  // Use browser-compatible crypto for proper deterministic hashing
-  const txsContent = frame.accountTxs.map(tx =>
-    `${tx.type}:${safeStringify(tx.data)}`
-  ).join('|');
+  // CRITICAL: Use keccak256 for EVM compatibility (Channel.ts:585, 744)
+  // Include prevFrameHash to chain frames together (prevents signature replay)
+  const { ethers } = await import('ethers');
 
-  const content = `${frame.frameId}-${frame.timestamp}-${txsContent}-${frame.tokenIds.join(',')}-${frame.deltas.map(d => d.toString()).join(',')}`;
+  // Encode FULL frame structure including all delta fields (2024 pattern)
+  const frameData = {
+    height: frame.height,
+    timestamp: frame.timestamp,
+    prevFrameHash: frame.prevFrameHash, // Chain linkage
+    accountTxs: frame.accountTxs.map(tx => ({
+      type: tx.type,
+      data: tx.data
+    })),
+    tokenIds: frame.tokenIds,
+    deltas: frame.deltas.map(d => d.toString()), // Quick access sums
+    // AUDIT FIX: Include FULL delta state (credit limits, allowances, collateral)
+    fullDeltaStates: frame.fullDeltaStates?.map(delta => ({
+      tokenId: delta.tokenId,
+      collateral: delta.collateral.toString(),
+      ondelta: delta.ondelta.toString(),
+      offdelta: delta.offdelta.toString(),
+      leftCreditLimit: delta.leftCreditLimit.toString(),
+      rightCreditLimit: delta.rightCreditLimit.toString(),
+      leftAllowence: delta.leftAllowence.toString(),
+      rightAllowence: delta.rightAllowence.toString(),
+    }))
+  };
 
-  // Use hash20 to get first 20 bytes like old_src
-  return await hash20(content);
+  // Use keccak256 like 2024 Channel.ts (not truncated hash20)
+  const encoded = safeStringify(frameData); // Deterministic JSON encoding
+  return ethers.keccak256(ethers.toUtf8Bytes(encoded));
 }
 
 // === TRANSACTION PROCESSING ===
@@ -91,11 +114,12 @@ async function createFrameHash(frame: AccountFrame): Promise<string> {
  * Propose account frame (like old_src Channel consensus)
  */
 export async function proposeAccountFrame(
+  env: Env,
   accountMachine: AccountMachine,
   skipCounterIncrement: boolean = false
 ): Promise<{ success: boolean; accountInput?: AccountInput; events: string[]; error?: string }> {
   console.log(`🚀 E-MACHINE: Proposing account frame for ${accountMachine.counterpartyEntityId.slice(-4)}`);
-  console.log(`🚀 E-MACHINE: Account state - mempool=${accountMachine.mempool.length}, pendingFrame=${!!accountMachine.pendingFrame}, currentFrameId=${accountMachine.currentFrameId}`);
+  console.log(`🚀 E-MACHINE: Account state - mempool=${accountMachine.mempool.length}, pendingFrame=${!!accountMachine.pendingFrame}, currentHeight=${accountMachine.currentHeight}`);
 
   const events: string[] = [];
 
@@ -112,7 +136,7 @@ export async function proposeAccountFrame(
 
   // Check if we have a pending frame waiting for ACK
   if (accountMachine.pendingFrame) {
-    console.log(`⏳ E-MACHINE: Still waiting for ACK on pending frame #${accountMachine.pendingFrame.frameId}`);
+    console.log(`⏳ E-MACHINE: Still waiting for ACK on pending frame #${accountMachine.pendingFrame.height}`);
     return { success: false, error: 'Waiting for ACK on pending frame', events };
   }
 
@@ -134,9 +158,10 @@ export async function proposeAccountFrame(
   }
 
   // CRITICAL FIX: Extract FULL delta state from clonedMachine.deltas (after processing)
-  // This was the consensus bug - we were using old currentFrame instead of new deltas
+  // Include ALL fields (credit limits, allowances, collateral) for dispute proofs
   const finalTokenIds: number[] = [];
   const finalDeltas: bigint[] = [];
+  const fullDeltaStates: import('./types').Delta[] = [];
 
   // Sort by tokenId for deterministic ordering
   const sortedTokens = Array.from(clonedMachine.deltas.entries()).sort((a, b) => a[0] - b[0]);
@@ -154,6 +179,8 @@ export async function proposeAccountFrame(
 
     finalTokenIds.push(tokenId);
     finalDeltas.push(totalDelta);
+    // AUDIT FIX: Store FULL delta state (collateral, credit limits, allowances)
+    fullDeltaStates.push({ ...delta });
   }
 
   console.log(`📊 Frame state after processing: ${finalTokenIds.length} tokens`);
@@ -162,25 +189,21 @@ export async function proposeAccountFrame(
 
   // Create account frame matching the real AccountFrame interface
   const frameData = {
-    frameId: accountMachine.currentFrameId + 1,
-    timestamp: Date.now(), // Keep as number
+    height: accountMachine.currentHeight + 1,
+    timestamp: env.timestamp, // DETERMINISTIC: Copy from server machine
     accountTxs: [...accountMachine.mempool],
-    previousStateHash: accountMachine.currentFrameId === 0 ? 'genesis' : await createFrameHash({
-      frameId: accountMachine.currentFrameId,
-      timestamp: accountMachine.currentFrame.timestamp,
-      accountTxs: [],
-      previousStateHash: '',
-      stateHash: '',
-      tokenIds: accountMachine.currentFrame.tokenIds,
-      deltas: accountMachine.currentFrame.deltas,
-    }),
+    // CRITICAL: Use stored stateHash from currentFrame (set during commit)
+    prevFrameHash: accountMachine.currentHeight === 0
+      ? 'genesis'
+      : accountMachine.currentFrame.stateHash || '',
     stateHash: '', // Will be filled after hash calculation
     tokenIds: finalTokenIds, // Use computed state from clonedMachine.deltas
-    deltas: finalDeltas       // Use computed state from clonedMachine.deltas
+    deltas: finalDeltas,      // Quick access: ondelta+offdelta sums
+    fullDeltaStates          // AUDIT FIX: Full Delta objects for dispute proofs
   };
 
-  // Calculate state hash
-  frameData.stateHash = await createFrameHash(frameData as any);
+  // Calculate state hash (frameData is properly typed AccountFrame)
+  frameData.stateHash = await createFrameHash(frameData as AccountFrame);
 
   // VALIDATE AT SOURCE: Guaranteed type safety from this point forward
   let newFrame: AccountFrame;
@@ -219,12 +242,12 @@ export async function proposeAccountFrame(
   // Clear mempool
   accountMachine.mempool = [];
 
-  events.push(`🚀 Proposed frame ${newFrame.frameId} with ${newFrame.accountTxs.length} transactions`);
+  events.push(`🚀 Proposed frame ${newFrame.height} with ${newFrame.accountTxs.length} transactions`);
 
   const accountInput: AccountInput = {
     fromEntityId: accountMachine.proofHeader.fromEntity,
     toEntityId: accountMachine.proofHeader.toEntity,
-    frameId: newFrame.frameId,
+    height: newFrame.height,
     newAccountFrame: newFrame,
     newSignatures: [signature],
     counter: skipCounterIncrement ? accountMachine.proofHeader.cooperativeNonce : ++accountMachine.proofHeader.cooperativeNonce,
@@ -237,6 +260,7 @@ export async function proposeAccountFrame(
  * Handle received AccountInput (bilateral consensus)
  */
 export async function handleAccountInput(
+  env: Env,
   accountMachine: AccountMachine,
   input: AccountInput
 ): Promise<{ success: boolean; response?: AccountInput; events: string[]; error?: string }> {
@@ -244,26 +268,25 @@ export async function handleAccountInput(
 
   const events: string[] = [];
 
-  // Counter validation (replay protection) - only for established channels
-  if (input.counter && accountMachine.currentFrameId > 0) {
+  // CRITICAL: Counter validation (replay protection) - ALWAYS enforce, no frame 0 exemption
+  if (input.counter !== undefined) {
     const counterValid = validateMessageCounter(accountMachine, input.counter);
-    console.log(`🔍 Counter validation: ${input.counter} vs acked=${accountMachine.ackedTransitions}, frameId=${accountMachine.currentFrameId}, valid=${counterValid}`);
+    console.log(`🔍 Counter validation: ${input.counter} vs acked=${accountMachine.ackedTransitions}, frameId=${accountMachine.currentHeight}, valid=${counterValid}`);
 
     if (!counterValid) {
-      return { success: false, error: `Invalid message counter: ${input.counter} vs ${accountMachine.ackedTransitions}`, events };
+      return { success: false, error: `Replay attack detected: counter ${input.counter} invalid (expected ${accountMachine.ackedTransitions + 1})`, events };
     }
-  } else if (input.counter) {
-    console.log(`🔍 Initial frame - accepting counter ${input.counter} without strict validation`);
-  }
 
-  // Update acked counter
-  if (input.counter) {
-    accountMachine.ackedTransitions = Math.max(accountMachine.ackedTransitions, input.counter);
+    // Update acked counter only after validation passes
+    accountMachine.ackedTransitions = input.counter;
+  } else {
+    // Counter is REQUIRED for all messages (replay protection)
+    return { success: false, error: 'Missing counter - replay protection requires sequential counter', events };
   }
 
   // Handle pending frame confirmation
-  if (accountMachine.pendingFrame && input.frameId === accountMachine.pendingFrame.frameId && input.prevSignatures) {
-    console.log(`✅ Received confirmation for pending frame ${input.frameId}`);
+  if (accountMachine.pendingFrame && input.height === accountMachine.pendingFrame.height && input.prevSignatures) {
+    console.log(`✅ Received confirmation for pending frame ${input.height}`);
 
     const frameHash = accountMachine.pendingFrame.stateHash;
     const expectedSigner = accountMachine.proofHeader.toEntity;
@@ -271,7 +294,7 @@ export async function handleAccountInput(
     const signature = input.prevSignatures[0];
     if (input.prevSignatures.length > 0 && signature && verifyAccountSignature(expectedSigner, frameHash, signature)) {
       // CRITICAL DEBUG: Log what we're committing
-      console.log(`🔒 COMMIT: Frame ${accountMachine.pendingFrame.frameId}`);
+      console.log(`🔒 COMMIT: Frame ${accountMachine.pendingFrame.height}`);
       console.log(`  Transactions: ${accountMachine.pendingFrame.accountTxs.length}`);
       console.log(`  TokenIds: ${accountMachine.pendingFrame.tokenIds.join(',')}`);
       console.log(`  Deltas: ${accountMachine.pendingFrame.deltas.map(d => `${d}`).join(',')}`);
@@ -281,16 +304,17 @@ export async function handleAccountInput(
       if (accountMachine.clonedForValidation) {
         accountMachine.deltas = accountMachine.clonedForValidation.deltas;
         accountMachine.currentFrame = {
-          frameId: accountMachine.pendingFrame.frameId,
+          height: accountMachine.pendingFrame.height,
           timestamp: accountMachine.pendingFrame.timestamp,
           tokenIds: accountMachine.pendingFrame.tokenIds,
           deltas: accountMachine.pendingFrame.deltas,
+          stateHash: accountMachine.pendingFrame.stateHash, // Store for prevFrameHash verification
         };
-        accountMachine.currentFrameId = accountMachine.pendingFrame.frameId;
+        accountMachine.currentHeight = accountMachine.pendingFrame.height;
 
         // Add confirmed frame to history
         accountMachine.frameHistory.push({...accountMachine.pendingFrame});
-        console.log(`📚 Frame ${accountMachine.pendingFrame.frameId} added to history (total: ${accountMachine.frameHistory.length})`);
+        console.log(`📚 Frame ${accountMachine.pendingFrame.height} added to history (total: ${accountMachine.frameHistory.length})`);
       }
 
       // Clear pending state
@@ -299,7 +323,7 @@ export async function handleAccountInput(
       delete accountMachine.clonedForValidation;
       accountMachine.rollbackCount = Math.max(0, accountMachine.rollbackCount - 1); // Successful confirmation reduces rollback
 
-      events.push(`✅ Frame ${input.frameId} confirmed and committed`);
+      events.push(`✅ Frame ${input.height} confirmed and committed`);
 
       // CRITICAL: Don't return yet! Check if they also sent a new frame in same message
       // Channel.ts pattern: ACK + new frame can be batched (line 576-612)
@@ -321,10 +345,29 @@ export async function handleAccountInput(
       return { success: false, error: 'Invalid frame structure', events };
     }
 
+    // CRITICAL: Verify prevFrameHash links to our current frame (prevent state fork)
+    const expectedPrevFrameHash = accountMachine.currentHeight === 0
+      ? 'genesis'
+      : accountMachine.currentFrame.stateHash || '';
+
+    if (receivedFrame.prevFrameHash !== expectedPrevFrameHash) {
+      console.error(`❌ FRAME-CHAIN-BROKEN: prevFrameHash mismatch`);
+      console.error(`  Expected: ${expectedPrevFrameHash.slice(0, 16)}...`);
+      console.error(`  Received: ${receivedFrame.prevFrameHash.slice(0, 16)}...`);
+      console.error(`  Current height: ${accountMachine.currentHeight}`);
+      return {
+        success: false,
+        error: `Frame chain broken: prevFrameHash mismatch (expected ${expectedPrevFrameHash.slice(0, 16)}...)`,
+        events
+      };
+    }
+
+    console.log(`✅ Frame chain verified: prevFrameHash matches frame ${accountMachine.currentHeight}`);
+
     // CHANNEL.TS REFERENCE: Lines 138-165 - Proper rollback logic for simultaneous proposals
     // Handle simultaneous proposals when both sides send same frameId
-    if (accountMachine.pendingFrame && receivedFrame.frameId === accountMachine.pendingFrame.frameId) {
-      console.log(`🔄 SIMULTANEOUS-PROPOSALS: Both proposed frame ${receivedFrame.frameId}`);
+    if (accountMachine.pendingFrame && receivedFrame.height === accountMachine.pendingFrame.height) {
+      console.log(`🔄 SIMULTANEOUS-PROPOSALS: Both proposed frame ${receivedFrame.height}`);
 
       // Deterministic tiebreaker: Left always wins (CHANNEL.TS REFERENCE: Line 140-157)
       const isLeftEntity = isLeft(accountMachine.proofHeader.fromEntity, accountMachine.proofHeader.toEntity);
@@ -360,16 +403,16 @@ export async function handleAccountInput(
     }
 
     // CHANNEL.TS REFERENCE: Lines 161-164 - Decrement rollbacks on successful confirmation
-    if (accountMachine.pendingFrame && receivedFrame.frameId === accountMachine.currentFrameId + 1 && accountMachine.rollbackCount > 0) {
+    if (accountMachine.pendingFrame && receivedFrame.height === accountMachine.currentHeight + 1 && accountMachine.rollbackCount > 0) {
       // They accepted our frame after we had rollbacks - decrement
       accountMachine.rollbackCount--;
       console.log(`✅ ROLLBACK-RESOLVED: They accepted our frame (rollbacks: ${accountMachine.rollbackCount})`);
     }
 
     // Verify frame sequence
-    if (receivedFrame.frameId !== accountMachine.currentFrameId + 1) {
-      console.log(`❌ Frame sequence mismatch: expected ${accountMachine.currentFrameId + 1}, got ${receivedFrame.frameId}`);
-      return { success: false, error: `Frame sequence mismatch: expected ${accountMachine.currentFrameId + 1}, got ${receivedFrame.frameId}`, events };
+    if (receivedFrame.height !== accountMachine.currentHeight + 1) {
+      console.log(`❌ Frame sequence mismatch: expected ${accountMachine.currentHeight + 1}, got ${receivedFrame.height}`);
+      return { success: false, error: `Frame sequence mismatch: expected ${accountMachine.currentHeight + 1}, got ${receivedFrame.height}`, events };
     }
 
     // Verify signatures
@@ -422,7 +465,7 @@ export async function handleAccountInput(
     const ourComputedState = Buffer.from(ourFinalDeltas.map(d => d.toString()).join(',')).toString('hex');
     const theirClaimedState = Buffer.from(receivedFrame.deltas.map(d => d.toString()).join(',')).toString('hex');
 
-    console.log(`🔍 STATE-VERIFY Frame ${receivedFrame.frameId}:`);
+    console.log(`🔍 STATE-VERIFY Frame ${receivedFrame.height}:`);
     console.log(`  Our computed:  ${ourComputedState.slice(0, 32)}...`);
     console.log(`  Their claimed: ${theirClaimedState.slice(0, 32)}...`);
 
@@ -444,24 +487,25 @@ export async function handleAccountInput(
       return { success: false, error: `Bilateral consensus failure - states don't match`, events };
     }
 
-    console.log(`✅ CONSENSUS-SUCCESS: Both sides computed identical state for frame ${receivedFrame.frameId}`);
+    console.log(`✅ CONSENSUS-SUCCESS: Both sides computed identical state for frame ${receivedFrame.height}`);
 
     // Commit frame
     accountMachine.deltas = clonedMachine.deltas;
     accountMachine.currentFrame = {
-      frameId: receivedFrame.frameId,
+      height: receivedFrame.height,
       timestamp: receivedFrame.timestamp,
       tokenIds: receivedFrame.tokenIds,
       deltas: receivedFrame.deltas,
+      stateHash: receivedFrame.stateHash, // Store for prevFrameHash verification
     };
-    accountMachine.currentFrameId = receivedFrame.frameId;
+    accountMachine.currentHeight = receivedFrame.height;
 
     // Add accepted frame to history
     accountMachine.frameHistory.push({...receivedFrame});
-    console.log(`📚 Frame ${receivedFrame.frameId} accepted and added to history (total: ${accountMachine.frameHistory.length})`);
+    console.log(`📚 Frame ${receivedFrame.height} accepted and added to history (total: ${accountMachine.frameHistory.length})`);
 
     events.push(...processEvents);
-    events.push(`🤝 Accepted frame ${receivedFrame.frameId} from Entity ${input.fromEntityId.slice(-4)}`);
+    events.push(`🤝 Accepted frame ${receivedFrame.height} from Entity ${input.fromEntityId.slice(-4)}`);
 
     // Send confirmation (ACK)
     const confirmationSig = signAccountFrame(accountMachine.proofHeader.fromEntity, receivedFrame.stateHash);
@@ -472,7 +516,7 @@ export async function handleAccountInput(
     const response: AccountInput = {
       fromEntityId: accountMachine.proofHeader.fromEntity,
       toEntityId: input.fromEntityId,
-      frameId: receivedFrame.frameId,
+      height: receivedFrame.height,
       prevSignatures: [confirmationSig],
       counter: 0, // Will be set below after batching decision
     };
@@ -482,7 +526,7 @@ export async function handleAccountInput(
       console.log(`📦 BATCH-OPTIMIZATION: Sending ACK + new frame in single message (Channel.ts pattern)`);
 
       // Pass skipCounterIncrement=true since we'll increment for the whole batch below
-      const proposeResult = await proposeAccountFrame(accountMachine, true);
+      const proposeResult = await proposeAccountFrame(env, accountMachine, true);
 
       if (proposeResult.success && proposeResult.accountInput) {
         batchedWithNewFrame = true;
@@ -494,8 +538,8 @@ export async function handleAccountInput(
           response.newSignatures = proposeResult.accountInput.newSignatures;
         }
 
-        const newFrameId = proposeResult.accountInput.newAccountFrame?.frameId || 0;
-        console.log(`✅ Batched ACK for frame ${receivedFrame.frameId} + proposal for frame ${newFrameId}`);
+        const newFrameId = proposeResult.accountInput.newAccountFrame?.height || 0;
+        console.log(`✅ Batched ACK for frame ${receivedFrame.height} + proposal for frame ${newFrameId}`);
         events.push(`📤 Batched ACK + frame ${newFrameId}`);
       }
     }
