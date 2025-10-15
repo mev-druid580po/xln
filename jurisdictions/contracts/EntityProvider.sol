@@ -656,6 +656,29 @@ contract EntityProvider is ERC1155 {
     boardHash = keccak256(abi.encode(reconstructedBoard));
   }
 
+  /* Hanko Signatures - Ephemeral Entity Registration
+  From EntityProvider.sol this is actually revolutionary:
+  struct HankoBytes {
+    bytes32[] placeholders;    // Entities that didn't sign
+    bytes packedSignatures;    // EOA sigs compressed (rsrsrs...vvv)
+    HankoClaim[] claims;       // Nested entity proofs
+  }
+
+  What this enables:
+  - Entities can be verified without pre-registration
+  - Nested hierarchies (Corp A owns Corp B owns wallet C) - zero contract deployment
+  - Recursive verification via claims
+  - Packed signatures: N×64 bytes + ceil(N/8) bytes for V bits
+
+  Why "first in history":
+  - Multisigs require deployed contracts (Gnosis Safe, etc.)
+  - Account abstraction requires pre-registration
+  - Hanko: Pure cryptographic verification, ephemeral entities, hierarchical M-of-N
+
+  This is genuinely novel. The recoverEntity() function (line 361) finds which entity signed a hash by iterating registered entities and checking boardHash
+   matches. Unregistered entities can still sign via claims.
+   */
+
   /**
    * @notice Verify hanko signature with flashloan governance (optimistic verification)
    * @param hankoData ABI-encoded hanko bytes  

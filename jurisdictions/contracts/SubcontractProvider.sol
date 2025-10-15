@@ -7,7 +7,22 @@ import "./Token.sol";
 import "./ECDSA.sol";
 import "./console.sol";
 import "hardhat/console.sol";
+/* 
+Subcontracts - Programmable Delta Transformers
+  function applyBatch(int[] memory deltas, bytes calldata encodedBatch,
+                      bytes calldata leftArguments, bytes calldata rightArguments)
+    → int[] memory newDeltas
 
+  What you can do:
+  - HTLCs (conditional payments based on secret reveal)
+  - Atomic swaps (exchange token A for token B, all-or-nothing)
+  - Any programmable state transition within bilateral account
+
+  First in history: Lightning only has HTLCs hardcoded. You're generalizing it - arbitrary logic can transform delta arrays. The applySwap() function (line
+   105) shows fillRatio execution (0-100% fill of limit order).
+
+  This is DeFi within bilateral channels. Genuinely new.
+  */
 contract SubcontractProvider is Console {
   mapping(bytes32 => uint) public hashToBlock;
   uint MAXUINT32 = type(uint32).max;
